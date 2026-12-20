@@ -4,10 +4,10 @@
 
 # privacypass-ts: A TypeScript Library for the Privacy Pass Issuance Protocol
 
-**Specification:** Compliant with IETF [RFC9578](https://datatracker.ietf.org/doc/html/rfc9578), [draft-hendrickson-privacypass-public-metadata-03](https://datatracker.ietf.org/doc/draft-hendrickson-privacypass-public-metadata/) and [draft-ietf-privacypass-batched-tokens-06](https://datatracker.ietf.org/doc/draft-ietf-privacypass-batched-tokens/06/).
+**Specification:** Compliant with IETF [RFC9578](https://datatracker.ietf.org/doc/html/rfc9578), [draft-meunier-privacypass-blindrsa-4096-00](https://datatracker.ietf.org/doc/draft-meunier-privacypass-blindrsa-4096/), [draft-hendrickson-privacypass-public-metadata-03](https://datatracker.ietf.org/doc/draft-hendrickson-privacypass-public-metadata/) and [draft-ietf-privacypass-batched-tokens-06](https://datatracker.ietf.org/doc/draft-ietf-privacypass-batched-tokens/06/).
 
 **Support:**
- - Public-Verifiable tokens (Blind-RSA)
+ - Public-Verifiable tokens (Blind-RSA 2048-bit & 4096-bit)
  - Public-Verifiable tokens with Metadata (Partially-Blind-RSA)
  - Private-Verifiable tokens (VOPRF)
  - Generic tokens batched issuance

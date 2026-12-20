@@ -23,6 +23,9 @@ import {
 import { keysFromVector as type2KeysFromVector } from './pub_verif_token.js';
 import { hexToUint8, uint8ToHex } from './util.js';
 
+import vectors2048 from './test_data/pub_verif_rfc9578.go.json';
+import vectors4096 from './test_data/pub_verif_blindrsa_4096_v0.json';
+
 // https://github.com/cloudflare/pat-go/blob/main/tokens/batched/batched-issuance-test-vectors.json
 import vectorsGo from './test_data/generic_batched_tokens_v6_go.json';
 // https://raw.githubusercontent.com/raphaelrobert/privacypass/0600835c039c4b89f2137be3f5b1ecbeffe05417/tests/kat_vectors/generic_rs.json
@@ -193,4 +196,45 @@ describe('generic batched unit tests', () => {
         const newClient = () => new BatchedTokenRequest([]);
         expect(newClient).not.toThrow();
     });
+
+    test('supports batching Blind RSA 2048-bit (0x0002) and 4096-bit (0x0006)', async () => {
+        const mode = publicVerif.BlindRSAMode.PSS;
+        const pairs = await Promise.all(
+            [vectors2048[0], vectors4096[0]].map((v) => type2KeysFromVector(v)),
+        );
+        const types = [TOKEN_TYPES.BLIND_RSA, TOKEN_TYPES.BLIND_RSA_4096];
+        const issuers = pairs.map(
+            ([{ privateKey, publicKey }]) =>
+                new publicVerif.Issuer(mode, 'issuer.example', privateKey, publicKey),
+        );
+        const clients = types.map((t) => new publicVerif.Client(mode, t));
+        const origins = types.map((t) => new publicVerif.Origin(mode, ['origin.example'], t));
+        const reqs = await Promise.all(
+            clients.map(
+                async (c, i) =>
+                    new TokenRequest(
+                        await c.createTokenRequest(
+                            origins[i].createTokenChallenge('issuer.example', new Uint8Array(0)),
+                            pairs[i][1],
+                        ),
+                    ),
+            ),
+        );
+
+        const batchedIssuer = new Issuer(...issuers);
+        const parsedReq = BatchedTokenRequest.deserialize(
+            new BatchedTokenRequest(reqs).serialize(),
+        );
+        const batchedRes = await batchedIssuer.issue(parsedReq);
+        const parsedRes = GenericBatchTokenResponse.deserialize(batchedRes.serialize());
+        expect(parsedRes).toStrictEqual(batchedRes);
+
+        for (let i = 0; i < types.length; i += 1) {
+            const tok = await clients[i].finalize(
+                parsedRes.tokenResponses[i].tokenResponse as publicVerif.TokenResponse,
+            );
+            expect(await origins[i].verify(tok, pairs[i][0].publicKey)).toBe(true);
+            expect(await batchedIssuer.verify(tok)).toBe(true);
+        }
+    }, 60_000);
 });

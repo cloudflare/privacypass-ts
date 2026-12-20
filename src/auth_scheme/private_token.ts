@@ -32,7 +32,7 @@ import { joinAll } from '../util.js';
 const MAX_UINT16 = (1 << 16) - 1;
 export const AUTH_SCHEME_NAME = 'PrivateToken';
 
-export type TokenTypeValue = 0x0001 | 0x0002 | 0xda7a;
+export type TokenTypeValue = 0x0001 | 0x0002 | 0x0006 | 0xda7a;
 
 // https://datatracker.ietf.org/doc/html/draft-ietf-privacypass-auth-scheme-14#name-token-type-registry
 export interface TokenTypeEntry {
@@ -205,7 +205,7 @@ export class AuthenticatorInput {
         const input = new DataView(bytes.buffer);
 
         const type = input.getUint16(offset);
-        if (type !== 0x0001 && type !== 0x0002 && type !== 0xda7a) {
+        if (type !== 0x0001 && type !== 0x0002 && type !== 0x0006 && type !== 0xda7a) {
             throw new Error(`invalid token type: ${type}`);
         }
         offset += 2;

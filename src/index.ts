@@ -6,6 +6,7 @@ import { WWWAuthenticateHeader, type TokenTypeEntry } from './auth_scheme/privat
 import {
     Client as PublicVerifClient,
     BLIND_RSA,
+    BLIND_RSA_4096,
     PARTIALLY_BLIND_RSA,
     BlindRSAMode,
 } from './pub_verif_token.js';
@@ -24,11 +25,14 @@ export * as publicVerif from './pub_verif_token.js';
 // Supported:
 //  - Token Type VOPRF (P-384, SHA-384)
 //  - Token Type Blind RSA (2048-bit)
+//  - Token Type Blind RSA (4096-bit)
 //
 // https://datatracker.ietf.org/doc/html/draft-ietf-privacypass-protocol-16#name-token-type-registry-updates
 export const TOKEN_TYPES = {
     // Token Type Blind RSA (2048-bit)
     BLIND_RSA,
+    // Token Type Blind RSA (4096-bit)
+    BLIND_RSA_4096,
     // Token Type Partially Blind RSA (2048-bit)
     PARTIALLY_BLIND_RSA,
     // Token Type VOPRF (P-384, SHA-384)
@@ -71,6 +75,9 @@ export async function header_to_token(header: string): Promise<string | null> {
         case TOKEN_TYPES.BLIND_RSA.value:
             client = new PublicVerifClient(BlindRSAMode.PSS);
             break;
+        case TOKEN_TYPES.BLIND_RSA_4096.value:
+            client = new PublicVerifClient(BlindRSAMode.PSS, TOKEN_TYPES.BLIND_RSA_4096);
+            break;
         default:
             console.log(
                 `unrecognized or non-supported token type in the challenge: ${pt.challenge.tokenType}`,
@@ -92,6 +99,8 @@ export function tokenEntryToSerializedLength(tokenType: TokenTypeEntry): number 
             return headerLen + VOPRF.Ne;
         case TOKEN_TYPES.BLIND_RSA.value:
             return headerLen + BLIND_RSA.Nk;
+        case TOKEN_TYPES.BLIND_RSA_4096.value:
+            return headerLen + BLIND_RSA_4096.Nk;
         case TOKEN_TYPES.PARTIALLY_BLIND_RSA.value:
             return headerLen + PARTIALLY_BLIND_RSA.Nk;
         default:

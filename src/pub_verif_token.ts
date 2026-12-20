@@ -25,7 +25,6 @@ export enum BlindRSAMode {
 }
 
 export import PartiallyBlindRSAMode = BlindRSAMode;
-import { TOKEN_TYPES } from './index.js';
 
 export interface BlindRSAExtraParams {
     suite: Record<BlindRSAMode, (params?: BlindRSAPlatformParams) => BlindRSA>;
@@ -61,9 +60,11 @@ const PARTIALLY_BLINDRSA_EXTRA_PARAMS: PartiallyBlindRSAExtraParams = {
 
 // Token Type Entry Update:
 //  - Token Type Blind RSA (2048-bit)
+//  - Token Type Blind RSA (4096-bit)
 //  - Token Type Partially Blind RSA (2048-bit)
 //
-// https://datatracker.ietf.org/doc/html/draft-ietf-privacypass-protocol-16#name-token-type-blind-rsa-2048-b',
+// https://datatracker.ietf.org/doc/html/rfc9578#name-token-type-blind-rsa-2048-b
+// https://datatracker.ietf.org/doc/draft-meunier-privacypass-blindrsa-4096/
 // https://datatracker.ietf.org/doc/html/draft-hendrickson-privacypass-public-metadata-03#section-8.2
 export const BLIND_RSA: Readonly<TokenTypeEntry> & BlindRSAExtraParams = {
     value: 0x0002,
@@ -76,6 +77,17 @@ export const BLIND_RSA: Readonly<TokenTypeEntry> & BlindRSAExtraParams = {
     ...BLINDRSA_EXTRA_PARAMS,
 } as const;
 type BlindRSAType = typeof BLIND_RSA;
+
+export const BLIND_RSA_4096: Readonly<TokenTypeEntry> & BlindRSAExtraParams = {
+    value: 0x0006,
+    name: 'Blind RSA (4096-bit)',
+    Nk: 512,
+    Nid: 32,
+    publicVerifiable: true,
+    publicMetadata: false,
+    privateMetadata: false,
+    ...BLINDRSA_EXTRA_PARAMS,
+} as const;
 
 export const PARTIALLY_BLIND_RSA: Readonly<TokenTypeEntry> & PartiallyBlindRSAExtraParams = {
     value: 0xda7a,
@@ -108,7 +120,7 @@ async function getTokenKeyID(publicKey: Uint8Array): Promise<Uint8Array> {
 
 export class TokenRequest {
     // struct {
-    //     uint16_t token_type = 0x0002 | 0xda7a; /* Type Blind RSA (2048-bit) */
+    //     uint16_t token_type = 0x0002 | 0x0006 | 0xda7a; /* Type Blind RSA */
     //     uint8_t truncated_token_key_id;
     //     uint8_t blinded_msg[Nk];
     // } TokenRequest;
@@ -213,16 +225,20 @@ export class TokenResponse {
     //     uint8_t blind_sig[Nk];
     // } TokenResponse;
 
-    public readonly tokenType: number = TOKEN_TYPES.BLIND_RSA.value;
+    public readonly tokenType: TokenTypeValue;
 
-    constructor(public readonly blindSig: Uint8Array) {
-        if (blindSig.length !== BLIND_RSA.Nk) {
+    constructor(
+        public readonly blindSig: Uint8Array,
+        tokenType: TokenTypeEntry = BLIND_RSA,
+    ) {
+        if (blindSig.length !== tokenType.Nk) {
             throw new Error(`blind signature has invalid size: ${blindSig.length}`);
         }
+        this.tokenType = tokenType.value;
     }
 
-    static deserialize(bytes: Uint8Array): TokenResponse {
-        return new TokenResponse(bytes.slice(0, BLIND_RSA.Nk));
+    static deserialize(bytes: Uint8Array, tokenType: TokenTypeEntry = BLIND_RSA): TokenResponse {
+        return new TokenResponse(bytes.slice(0, tokenType.Nk), tokenType);
     }
 
     serialize(): Uint8Array {
@@ -260,9 +276,13 @@ abstract class PubliclyVerifiableIssuer {
         };
     }
 
-    protected async _issue(tokReq: TokenRequest, extensions?: Extensions): Promise<TokenResponse> {
+    protected async _issue(
+        tokReq: TokenRequest,
+        extensions?: Extensions,
+        tokenType: TokenTypeEntry = BLIND_RSA,
+    ): Promise<TokenResponse> {
         const blindSig = await this.suite(extensions).blindSign(this.privateKey, tokReq.blindedMsg);
-        return new TokenResponse(blindSig);
+        return new TokenResponse(blindSig, tokenType);
     }
 
     async tokenKeyID(): Promise<Uint8Array> {
@@ -279,8 +299,25 @@ abstract class PubliclyVerifiableIssuer {
 }
 
 export class Issuer extends PubliclyVerifiableIssuer {
+    public readonly tokenType: BlindRSAType;
+
+    constructor(
+        mode: BlindRSAMode,
+        name: string,
+        privateKey: CryptoKey,
+        publicKey: CryptoKey,
+        params?: BlindRSAPlatformParams,
+    ) {
+        super(mode, name, privateKey, publicKey, params);
+        const { modulusLength } = publicKey.algorithm as RsaHashedKeyAlgorithm;
+        this.tokenType = modulusLength === BLIND_RSA_4096.Nk * 8 ? BLIND_RSA_4096 : BLIND_RSA;
+    }
+
     async issue(tokReq: TokenRequest): Promise<TokenResponse> {
-        return super._issue(tokReq);
+        if (tokReq.tokenType !== this.tokenType.value) {
+            throw new Error('mismatch of token type');
+        }
+        return super._issue(tokReq, undefined, this.tokenType);
     }
 
     static generateKey(
@@ -322,10 +359,11 @@ abstract class PubliclyVerifiableClient {
     constructor(
         public readonly mode: BlindRSAMode,
         public readonly extensions?: Extensions,
+        tokenType: BlindRSAType = BLIND_RSA,
     ) {
         if (this.extensions === undefined) {
-            this.tokenType = BLIND_RSA;
-            this.suite = BLIND_RSA.suite[this.mode]();
+            this.tokenType = tokenType;
+            this.suite = tokenType.suite[this.mode]();
         } else {
             this.tokenType = PARTIALLY_BLIND_RSA;
             const suite = PARTIALLY_BLIND_RSA.suite[this.mode]();
@@ -347,6 +385,9 @@ abstract class PubliclyVerifiableClient {
         tokChl: TokenChallenge,
         issuerPublicKey: Uint8Array,
     ): Promise<TokenRequest> {
+        if (tokChl.tokenType !== this.tokenType.value) {
+            throw new Error('mismatch of token type');
+        }
         const nonce = crypto.getRandomValues(new Uint8Array(32));
         const challengeDigest = new Uint8Array(
             await crypto.subtle.digest('SHA-256', tokChl.serialize()),
@@ -376,7 +417,7 @@ abstract class PubliclyVerifiableClient {
     }
 
     deserializeTokenResponse(bytes: Uint8Array): TokenResponse {
-        return TokenResponse.deserialize(bytes);
+        return TokenResponse.deserialize(bytes, this.tokenType);
     }
 
     async finalize(tokRes: TokenResponse): Promise<Token> {
@@ -399,6 +440,10 @@ abstract class PubliclyVerifiableClient {
 }
 
 export class Client extends PubliclyVerifiableClient {
+    constructor(mode: BlindRSAMode, tokenType: BlindRSAType = BLIND_RSA) {
+        super(mode, undefined, tokenType);
+    }
+
     async createTokenRequest(
         tokChl: TokenChallenge,
         issuerPublicKey: Uint8Array,
@@ -428,10 +473,11 @@ abstract class PubliclyVerifiableOrigin {
         public readonly mode: BlindRSAMode,
         public readonly originInfo?: string[],
         public readonly extensions?: Extensions,
+        tokenType: BlindRSAType = BLIND_RSA,
     ) {
         if (this.extensions === undefined) {
-            this.suite = BLIND_RSA.suite[this.mode]();
-            this.tokenType = BLIND_RSA;
+            this.suite = tokenType.suite[this.mode]();
+            this.tokenType = tokenType;
         } else {
             const suite = PARTIALLY_BLIND_RSA.suite[this.mode]();
             const extensions = this.extensions.serialize();
@@ -444,6 +490,9 @@ abstract class PubliclyVerifiableOrigin {
     }
 
     async verify(token: Token, publicKeyIssuer: CryptoKey): Promise<boolean> {
+        if (token.authInput.tokenType !== this.tokenType.value) {
+            return false;
+        }
         return this.suite.verify(publicKeyIssuer, token.authenticator, token.authInput.serialize());
     }
 
@@ -457,7 +506,11 @@ abstract class PubliclyVerifiableOrigin {
     }
 }
 
-export class Origin extends PubliclyVerifiableOrigin {}
+export class Origin extends PubliclyVerifiableOrigin {
+    constructor(mode: BlindRSAMode, originInfo?: string[], tokenType: BlindRSAType = BLIND_RSA) {
+        super(mode, originInfo, undefined, tokenType);
+    }
+}
 
 export class OriginWithMetadata extends PubliclyVerifiableOrigin {
     constructor(mode: PartiallyBlindRSAMode, extensions: Extensions, originInfo?: string[]) {

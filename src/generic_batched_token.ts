@@ -31,6 +31,9 @@ export class TokenRequest {
     //         case (0x0002): /* Type Blind RSA (2048-bit), RFC 9578 */
     //             uint8_t truncated_token_key_id;
     //             uint8_t blinded_msg[Nk];
+    //         case (0x0006): /* Type Blind RSA (4096-bit), draft-meunier-privacypass-blindrsa-4096 */
+    //             uint8_t truncated_token_key_id;
+    //             uint8_t blinded_msg[Nk];
     //     }
     // } TokenRequest;
     constructor(public readonly tokenRequest: Type1TokenRequest | Type2TokenRequest) {}
@@ -42,6 +45,7 @@ export class TokenRequest {
             case TOKEN_TYPES.VOPRF.value:
                 return new TokenRequest(Type1TokenRequest.deserialize(bytes));
             case TOKEN_TYPES.BLIND_RSA.value:
+            case TOKEN_TYPES.BLIND_RSA_4096.value:
                 return new TokenRequest(Type2TokenRequest.deserialize(tokenTypeEntry, bytes));
             default:
                 throw new Error('Token Type not supported');
@@ -164,18 +168,21 @@ export class OptionalTokenResponse {
                 }
                 // Parse token_type from bytes[1:3] big-endian
                 const tokenType = (bytes[1] << 8) | bytes[2];
-                if (
-                    tokenType !== TOKEN_TYPES.VOPRF.value &&
-                    tokenType !== TOKEN_TYPES.BLIND_RSA.value
-                ) {
-                    throw new Error(`unsupported token type: ${tokenType}`);
-                }
                 const responseBytes = bytes.slice(3);
-                const response =
-                    tokenType === TOKEN_TYPES.VOPRF.value
-                        ? privateVerif.TokenResponse.deserialize(responseBytes)
-                        : publicVerif.TokenResponse.deserialize(responseBytes);
-                return new OptionalTokenResponse(response);
+                if (tokenType === TOKEN_TYPES.VOPRF.value) {
+                    return new OptionalTokenResponse(
+                        privateVerif.TokenResponse.deserialize(responseBytes),
+                    );
+                }
+                const rsaType = [TOKEN_TYPES.BLIND_RSA, TOKEN_TYPES.BLIND_RSA_4096].find(
+                    (t) => t.value === tokenType,
+                );
+                if (rsaType) {
+                    return new OptionalTokenResponse(
+                        publicVerif.TokenResponse.deserialize(responseBytes, rsaType),
+                    );
+                }
+                throw new Error(`unsupported token type: ${tokenType}`);
             }
             default:
                 throw new Error('OptionalTokenResponse MUST start with either 0x00 or 0x01');
@@ -270,16 +277,16 @@ export class GenericBatchTokenResponse {
 }
 
 export class Issuer {
-    private readonly issuers: { 1: Type1Issuer[]; 2: Type2Issuer[] };
+    private readonly issuers: { 1: Type1Issuer[]; 2: Type2Issuer[]; 6: Type2Issuer[] };
 
     constructor(...issuers: (Type1Issuer | Type2Issuer)[]) {
-        this.issuers = { 1: [], 2: [] };
+        this.issuers = { 1: [], 2: [], 6: [] };
 
         for (const issuer of issuers) {
             if (issuer instanceof Type1Issuer) {
                 this.issuers[1].push(issuer);
             } else if (issuer instanceof Type2Issuer) {
-                this.issuers[2].push(issuer);
+                this.issuers[issuer.tokenType.value as 2 | 6].push(issuer);
             }
         }
     }
@@ -288,10 +295,16 @@ export class Issuer {
         tokenType: TokenTypeValue,
         truncatedTokenKeyId: number,
     ): Promise<Type1Issuer | Type2Issuer> {
-        if (![TOKEN_TYPES.VOPRF.value, TOKEN_TYPES.BLIND_RSA.value].includes(tokenType)) {
+        if (
+            ![
+                TOKEN_TYPES.VOPRF.value,
+                TOKEN_TYPES.BLIND_RSA.value,
+                TOKEN_TYPES.BLIND_RSA_4096.value,
+            ].includes(tokenType)
+        ) {
             throw new Error('unsupported token type');
         }
-        const issuers = this.issuers[tokenType as 1 | 2];
+        const issuers = this.issuers[tokenType as 1 | 2 | 6];
         for (const issuer of issuers) {
             // "truncated_token_key_id" is the least significant byte of the
             // token_key_id in network byte order (in other words, the
@@ -308,7 +321,7 @@ export class Issuer {
     async issue(tokenRequests: BatchedTokenRequest): Promise<GenericBatchTokenResponse> {
         const tokenResponses: OptionalTokenResponse[] = [];
         for (const tokenRequest of tokenRequests) {
-            const tokenType = tokenRequest.tokenType as 1 | 2;
+            const tokenType = tokenRequest.tokenType;
             try {
                 const issuer = await this.issuer(tokenType, tokenRequest.truncatedTokenKeyId);
                 const response = await issuer.issue(tokenRequest.tokenRequest);
@@ -323,7 +336,7 @@ export class Issuer {
         return new GenericBatchTokenResponse(tokenResponses);
     }
 
-    tokenKeyIDs(tokenType: 1 | 2): Promise<Uint8Array[]> {
+    tokenKeyIDs(tokenType: 1 | 2 | 6): Promise<Uint8Array[]> {
         // eslint-disable-next-line security/detect-object-injection
         return Promise.all(this.issuers[tokenType].map((issuer) => issuer.tokenKeyID()));
     }
@@ -337,7 +350,7 @@ export class Issuer {
 
     [Symbol.iterator](): Iterator<Type1Issuer | Type2Issuer> {
         let index = 0;
-        const data = [...this.issuers[1], ...this.issuers[2]];
+        const data = [...this.issuers[1], ...this.issuers[2], ...this.issuers[6]];
 
         return {
             next(): IteratorResult<Type1Issuer | Type2Issuer> {
