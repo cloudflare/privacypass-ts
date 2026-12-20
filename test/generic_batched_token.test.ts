@@ -27,8 +27,10 @@ import { hexToUint8, uint8ToHex } from './util.js';
 import vectorsGo from './test_data/generic_batched_tokens_v6_go.json';
 // https://raw.githubusercontent.com/raphaelrobert/privacypass/0600835c039c4b89f2137be3f5b1ecbeffe05417/tests/kat_vectors/generic_rs.json
 import vectorsRust from './test_data/generic_batched_tokens_v6_rs.json';
+// https://github.com/ietf-wg-privacypass/ietf-draft-privacypass-batched-tokens/pull/65
+import vectorsIETF from './test_data/generic_batched_tokens_ietf.json';
 
-const vectors = [...vectorsGo, ...vectorsRust];
+const vectors = [...vectorsGo, ...vectorsRust, ...vectorsIETF];
 console.log('NUMBEROFVECTORS', vectors.length);
 type Vectors = (typeof vectors)[number];
 
@@ -57,11 +59,12 @@ describe.each(vectors)('GenericBatched-Vector-%#', (v: Vectors) => {
         console.log(v.issuance.map(token_type));
         expect(v.issuance.every((i) => SUPPORTED_TYPES.includes(token_type(i)))).toBe(true);
         const tokenRequests = new Array<TokenRequest>(v.issuance.length);
-        const issuers = new Array<privateVerif.Issuer | publicVerif.Issuer>(v.issuance.length);
+        const issuers: (privateVerif.Issuer | publicVerif.Issuer)[] = [];
         const clients = new Array<privateVerif.Client | publicVerif.Client>(v.issuance.length);
         for (let i = 0; i < v.issuance.length; i += 1) {
             const issuance = v.issuance[i];
             const type = Number.parseInt(token_type(issuance));
+            const isAbsent = issuance.token === null;
 
             const nonce = hexToUint8(issuance.nonce);
             const blind = hexToUint8(issuance.blind);
@@ -83,12 +86,14 @@ describe.each(vectors)('GenericBatched-Vector-%#', (v: Vectors) => {
                     const tokReq = await client.createTokenRequest(tokChl, publicKey);
                     tokenRequests[i] = new TokenRequest(tokReq);
 
-                    const issuer = new privateVerif.Issuer(
-                        'issuer.example.com',
-                        privateKey,
-                        publicKey,
-                    );
-                    issuers[i] = issuer;
+                    if (!isAbsent) {
+                        const issuer = new privateVerif.Issuer(
+                            'issuer.example.com',
+                            privateKey,
+                            publicKey,
+                        );
+                        issuers.push(issuer);
+                    }
                     break;
                 }
                 case TOKEN_TYPES.BLIND_RSA.value: {
@@ -113,14 +118,16 @@ describe.each(vectors)('GenericBatched-Vector-%#', (v: Vectors) => {
                     const tokReq = await client.createTokenRequest(tokChl, publicKeyEnc);
                     tokenRequests[i] = new TokenRequest(tokReq);
 
-                    const issuer = new publicVerif.Issuer(
-                        mode,
-                        'issuer.example.com',
-                        privateKey,
-                        publicKey,
-                        ...params,
-                    );
-                    issuers[i] = issuer;
+                    if (!isAbsent) {
+                        const issuer = new publicVerif.Issuer(
+                            mode,
+                            'issuer.example.com',
+                            privateKey,
+                            publicKey,
+                            ...params,
+                        );
+                        issuers.push(issuer);
+                    }
                     break;
                 }
                 default:
@@ -153,28 +160,56 @@ describe.each(vectors)('GenericBatched-Vector-%#', (v: Vectors) => {
         const got = GenericBatchTokenResponse.deserialize(bytes);
         expect(got).toStrictEqual(tokRes);
 
+        const vectorTokRes = GenericBatchTokenResponse.deserialize(hexToUint8(v.token_response));
+        expect(uint8ToHex(vectorTokRes.serialize())).toBe(v.token_response);
+        expect(vectorTokRes.tokenResponses.length).toBe(v.issuance.length);
+
+        const hasPresentVOPRF = v.issuance.some(
+            (issuance) =>
+                issuance.token !== null &&
+                Number.parseInt(token_type(issuance)) === TOKEN_TYPES.VOPRF.value,
+        );
+        if (!hasPresentVOPRF) {
+            expect(uint8ToHex(bytes)).toBe(v.token_response);
+            expect(vectorTokRes).toStrictEqual(tokRes);
+        }
+
         for (let i = 0; i < v.issuance.length; i += 1) {
             const issuance = v.issuance[i];
             const res = tokRes.tokenResponses[i];
+            const vectorRes = vectorTokRes.tokenResponses[i];
             const type = Number.parseInt(token_type(issuance));
+
+            if (issuance.token === null) {
+                expect(res.tokenResponse).toBeNull();
+                expect(vectorRes.tokenResponse).toBeNull();
+                continue;
+            }
 
             let token: Token;
             switch (type) {
                 case TOKEN_TYPES.VOPRF.value: {
                     const client = clients[i] as privateVerif.Client;
                     const tokenResponse = res.tokenResponse as privateVerif.TokenResponse | null;
-                    if (tokenResponse === null) {
+                    const vectorTokenResponse =
+                        vectorRes.tokenResponse as privateVerif.TokenResponse | null;
+                    if (tokenResponse === null || vectorTokenResponse === null) {
                         throw new Error('should not be null');
                     }
+                    expect(tokenResponse.evaluateMsg).toStrictEqual(
+                        vectorTokenResponse.evaluateMsg,
+                    );
                     token = await client.finalize(tokenResponse);
                     break;
                 }
                 case TOKEN_TYPES.BLIND_RSA.value: {
                     const client = clients[i] as publicVerif.Client;
                     const tokenResponse = res.tokenResponse;
-                    if (tokenResponse === null) {
+                    const vectorTokenResponse = vectorRes.tokenResponse;
+                    if (tokenResponse === null || vectorTokenResponse === null) {
                         throw new Error('should not be null');
                     }
+                    expect(res).toStrictEqual(vectorRes);
                     // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
                     token = await client.finalize(tokenResponse as publicVerif.TokenResponse);
                     break;
